@@ -76,6 +76,7 @@ final class GridModel: ObservableObject {
     @Published var columns = GridSettings.defaultColumns
     @Published var rows = GridSettings.defaultRows
     @Published var showCount = 0
+    var isDragging = false
 
     var perPage: Int { columns * rows }
 
@@ -98,13 +99,6 @@ final class GridModel: ObservableObject {
 
     var pageCount: Int { max(1, (filtered.count + perPage - 1) / perPage) }
 
-    func items(onPage p: Int) -> ArraySlice<AppItem> {
-        let list = filtered
-        let start = p * perPage
-        guard start < list.count else { return [] }
-        return list[start..<min(start + perPage, list.count)]
-    }
-
     func turnPage(by delta: Int) {
         let next = min(max(page + delta, 0), pageCount - 1)
         guard next != page else { return }
@@ -124,11 +118,29 @@ final class GridModel: ObservableObject {
         page = next / perPage
     }
 
+    func move(_ id: String, to target: Int) {
+        guard let from = apps.firstIndex(where: { $0.id == id }), from != target else { return }
+        let item = apps.remove(at: from)
+        apps.insert(item, at: min(max(target, 0), apps.count))
+    }
+
+    func saveOrder() {
+        UserDefaults.standard.set(apps.map(\.id), forKey: GridSettings.orderKey)
+    }
+
+    static func arranged(_ scanned: [AppItem]) -> [AppItem] {
+        let order = UserDefaults.standard.stringArray(forKey: GridSettings.orderKey) ?? []
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let known = scanned.filter { rank[$0.id] != nil }.sorted { rank[$0.id]! < rank[$1.id]! }
+        return known + scanned.filter { rank[$0.id] == nil }
+    }
+
     func reload() {
         let ownID = Bundle.main.bundleIdentifier
         DispatchQueue.global(qos: .userInitiated).async {
-            let scanned = AppScanner.scan(excluding: ownID)
+            let scanned = GridModel.arranged(AppScanner.scan(excluding: ownID))
             DispatchQueue.main.async {
+                guard !self.isDragging else { return }
                 if scanned != self.apps { self.apps = scanned }
                 self.page = min(self.page, self.pageCount - 1)
             }
@@ -166,6 +178,7 @@ struct AppCell: View {
 enum GridSettings {
     static let columnsKey = "columns"
     static let rowsKey = "rows"
+    static let orderKey = "order"
     static let defaultColumns = 12
     static let defaultRows = 7
     static let columnRange = 4...20
@@ -183,9 +196,44 @@ enum GridSettings {
     }
 }
 
+struct SettingsFile: Codable {
+    var columns: Int?
+    var rows: Int?
+    var order: [String]?
+
+    private static let home = NSHomeDirectory()
+
+    static func write(to url: URL) throws {
+        let order = (UserDefaults.standard.stringArray(forKey: GridSettings.orderKey) ?? []).map {
+            $0.hasPrefix(home + "/") ? "~" + $0.dropFirst(home.count) : $0
+        }
+        let file = SettingsFile(columns: GridSettings.columns, rows: GridSettings.rows, order: order)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(file).write(to: url, options: .atomic)
+    }
+
+    static func read(from url: URL) throws {
+        let file = try JSONDecoder().decode(SettingsFile.self, from: Data(contentsOf: url))
+        let defaults = UserDefaults.standard
+        if let columns = file.columns {
+            defaults.set(min(max(columns, GridSettings.columnRange.lowerBound), GridSettings.columnRange.upperBound), forKey: GridSettings.columnsKey)
+        }
+        if let rows = file.rows {
+            defaults.set(min(max(rows, GridSettings.rowRange.lowerBound), GridSettings.rowRange.upperBound), forKey: GridSettings.rowsKey)
+        }
+        if let order = file.order {
+            defaults.set(order.map { $0.hasPrefix("~/") ? home + $0.dropFirst(1) : $0 }, forKey: GridSettings.orderKey)
+        }
+    }
+}
+
 struct SettingsView: View {
     @AppStorage(GridSettings.columnsKey) private var columns = GridSettings.defaultColumns
     @AppStorage(GridSettings.rowsKey) private var rows = GridSettings.defaultRows
+    @State private var confirmReset = false
+    @State private var fileStatus = ""
+    @State private var fileError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -203,9 +251,77 @@ struct SettingsView: View {
                     rows = GridSettings.defaultRows
                 }
             }
+            Divider()
+            Text("並び順")
+                .font(.headline)
+            Text("グリッドでアイコンをドラッグすると並べ替えられます。画面の左右の端で止めると隣のページへ移ります。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("名前順に戻す…") { confirmReset = true }
+            }
+            Divider()
+            Text("設定ファイル")
+                .font(.headline)
+            Text("横と縦の数と並び順を JSON に書き出し、別の Mac などで読み込めます。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text(fileStatus)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button("書き出す…") { exportFile() }
+                Button("読み込む…") { importFile() }
+            }
         }
         .padding(20)
+        .alert("設定ファイルを扱えませんでした", isPresented: Binding(
+            get: { fileError != nil },
+            set: { if !$0 { fileError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(fileError ?? "")
+        }
+        .alert("並び順を名前順に戻しますか?", isPresented: $confirmReset) {
+            Button("名前順に戻す", role: .destructive) {
+                UserDefaults.standard.removeObject(forKey: GridSettings.orderKey)
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("ドラッグで変えた並び順は失われます。")
+        }
         .frame(width: 360)
+    }
+
+    private func exportFile() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "AppGrid.json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try SettingsFile.write(to: url)
+            fileStatus = "書き出しました: \(url.lastPathComponent)"
+        } catch {
+            fileError = error.localizedDescription
+        }
+    }
+
+    private func importFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try SettingsFile.read(from: url)
+            fileStatus = "読み込みました: \(url.lastPathComponent)"
+        } catch {
+            fileError = "JSON の形式が正しくありません。(\(error.localizedDescription))"
+        }
     }
 }
 
@@ -215,6 +331,10 @@ struct GridView: View {
     let onDismiss: () -> Void
     let onSettings: () -> Void
     @FocusState private var searchFocused: Bool
+    @State private var dragID: String?
+    @State private var dragPoint = CGPoint.zero
+    @State private var edgeDirection = 0
+    @State private var edgeTask: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { geo in
@@ -223,7 +343,15 @@ struct GridView: View {
             let margin = width * 0.05
             let cellWidth = (width - margin * 2) / CGFloat(model.columns)
             let cellHeight = gridHeight / CGFloat(model.rows)
-            let iconSize = min(cellWidth * 0.55, cellHeight * 0.6, 128)
+            let metrics = GridMetrics(
+                width: width,
+                margin: margin,
+                cellWidth: cellWidth,
+                cellHeight: cellHeight,
+                iconSize: min(cellWidth * 0.55, cellHeight * 0.6, 128),
+                columns: model.columns,
+                perPage: model.perPage
+            )
 
             ZStack {
                 Color.black.opacity(0.2)
@@ -238,16 +366,7 @@ struct GridView: View {
                         .padding(.top, 60)
                         .padding(.bottom, 40)
 
-                    HStack(spacing: 0) {
-                        ForEach(0..<model.pageCount, id: \.self) { p in
-                            page(p, margin: margin, cellWidth: cellWidth, cellHeight: cellHeight, iconSize: iconSize)
-                                .frame(width: width, height: gridHeight, alignment: .top)
-                        }
-                    }
-                    .offset(x: -CGFloat(model.page) * width)
-                    .frame(width: width, height: gridHeight, alignment: .leading)
-                    .clipped()
-                    .animation(.easeOut(duration: 0.25), value: model.page)
+                    grid(metrics, height: gridHeight)
 
                     dots
                         .frame(height: 60)
@@ -276,19 +395,78 @@ struct GridView: View {
         .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1))
     }
 
-    private func page(_ p: Int, margin: CGFloat, cellWidth: CGFloat, cellHeight: CGFloat, iconSize: CGFloat) -> some View {
-        let columns = Array(repeating: GridItem(.fixed(cellWidth), spacing: 0), count: model.columns)
-        let offset = p * model.perPage
-        let slice = Array(model.items(onPage: p).enumerated())
-        return LazyVGrid(columns: columns, spacing: 0) {
-            ForEach(slice, id: \.element.id) { index, item in
-                AppCell(item: item, iconSize: iconSize, selected: model.selection == offset + index)
-                    .frame(width: cellWidth, height: cellHeight)
+    private func grid(_ m: GridMetrics, height: CGFloat) -> some View {
+        let list = model.filtered
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(list.enumerated()), id: \.element.id) { index, item in
+                let dragging = item.id == dragID
+                AppCell(item: item, iconSize: m.iconSize, selected: model.selection == index && !dragging)
+                    .frame(width: m.cellWidth, height: m.cellHeight)
                     .onTapGesture { onLaunch(item) }
+                    .gesture(dragGesture(for: item, metrics: m))
                     .help(item.name)
+                    .scaleEffect(dragging ? 1.12 : 1)
+                    .opacity(dragging ? 0.85 : 1)
+                    .position(dragging
+                        ? CGPoint(x: dragPoint.x + CGFloat(model.page) * m.width, y: dragPoint.y)
+                        : m.center(of: index))
+                    .zIndex(dragging ? 1 : 0)
             }
         }
-        .padding(.horizontal, margin)
+        .frame(width: m.width * CGFloat(model.pageCount), height: height, alignment: .topLeading)
+        .offset(x: -CGFloat(model.page) * m.width)
+        .frame(width: m.width, height: height, alignment: .leading)
+        .clipped()
+        .coordinateSpace(name: "grid")
+        .animation(.easeOut(duration: 0.25), value: model.page)
+    }
+
+    private func dragGesture(for item: AppItem, metrics m: GridMetrics) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named("grid"))
+            .onChanged { value in
+                guard model.query.isEmpty else { return }
+                if dragID == nil {
+                    dragID = item.id
+                    model.isDragging = true
+                    model.selection = nil
+                }
+                dragPoint = value.location
+                updateDrag(m)
+            }
+            .onEnded { _ in endDrag() }
+    }
+
+    private func updateDrag(_ m: GridMetrics) {
+        guard let id = dragID else { return }
+        let target = m.index(at: dragPoint, page: model.page, count: model.apps.count)
+        if model.apps.firstIndex(where: { $0.id == id }) != target {
+            withAnimation(.easeInOut(duration: 0.2)) { model.move(id, to: target) }
+        }
+        let edge = m.margin * 0.8
+        let direction = dragPoint.x < edge ? -1 : dragPoint.x > m.width - edge ? 1 : 0
+        guard direction != edgeDirection else { return }
+        edgeDirection = direction
+        edgeTask?.cancel()
+        edgeTask = nil
+        guard direction != 0 else { return }
+        edgeTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled, dragID != nil else { return }
+                model.turnPage(by: direction)
+                updateDrag(m)
+            }
+        }
+    }
+
+    private func endDrag() {
+        edgeTask?.cancel()
+        edgeTask = nil
+        edgeDirection = 0
+        guard dragID != nil else { return }
+        withAnimation(.easeOut(duration: 0.2)) { dragID = nil }
+        model.isDragging = false
+        model.saveOrder()
     }
 
     private var dots: some View {
@@ -304,6 +482,32 @@ struct GridView: View {
                 }
             }
         }
+    }
+}
+
+struct GridMetrics {
+    let width: CGFloat
+    let margin: CGFloat
+    let cellWidth: CGFloat
+    let cellHeight: CGFloat
+    let iconSize: CGFloat
+    let columns: Int
+    let perPage: Int
+
+    func center(of index: Int) -> CGPoint {
+        let page = index / perPage
+        let slot = index % perPage
+        return CGPoint(
+            x: CGFloat(page) * width + margin + (CGFloat(slot % columns) + 0.5) * cellWidth,
+            y: (CGFloat(slot / columns) + 0.5) * cellHeight
+        )
+    }
+
+    func index(at point: CGPoint, page: Int, count: Int) -> Int {
+        let rows = perPage / columns
+        let column = min(max(Int((point.x - margin) / cellWidth), 0), columns - 1)
+        let row = min(max(Int(point.y / cellHeight), 0), rows - 1)
+        return min(page * perPage + row * columns + column, count - 1)
     }
 }
 

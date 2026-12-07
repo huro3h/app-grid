@@ -1,6 +1,6 @@
 ---
 name: app-grid
-description: Launchpad の代わりにアプリを全画面のグリッドで並べて起動する macOS アプリ AppGrid の改修・ビルド・インストール。AppKit の非アクティブ化パネル + SwiftUI のグリッド、列数・行数の設定、アプリの走査と日本語名、キーとスクロールの扱い、swiftc で .app を組み立てる setup.sh、表示の確認方法を扱うときに参照。
+description: Launchpad の代わりにアプリを全画面のグリッドで並べて起動する macOS アプリ AppGrid の改修・ビルド・インストール。AppKit の非アクティブ化パネル + SwiftUI のグリッド、ドラッグでの並べ替え、列数・行数の設定、アプリの走査と日本語名、キーとスクロールの扱い、swiftc で .app を組み立てる setup.sh、表示の確認方法を扱うときに参照。
 ---
 
 # `app-grid` — Launchpad の代わり
@@ -54,6 +54,28 @@ Xcode を使わず `swiftc` だけで `.app` を組み立てる。
 - **ショートカットキー・ジェスチャー**: 自前では割り当てない。Launchpad のピンチ操作は、BetterTouchTool の
   ジェスチャーに「AppGrid を起動」を割り当てて代わりにする
 
+## 並べ替え
+
+並び順は `UserDefaults` の `order` に、アプリのパス(`AppItem.id`)の配列で持つ。`GridModel.arranged` が、走査した
+名前順の一覧を `order` の順に並べ、`order` にないもの(新しく入れたアプリ)を名前順のまま後ろに足す。
+`order` がなければ名前順のまま。設定画面の「名前順に戻す」は `order` を消すだけで、次に開いたときの読み直しで反映される。
+
+グリッドはページごとの `LazyVGrid` ではなく、全ページのアイコンを1つの `ZStack` に `.position` で置き
+(`GridMetrics.center(of:)` が通し番号から座標を出す)、`offset` でページを送る。ページをまたいで動かしても
+ビューの同一性が変わらず、ドラッグのジェスチャーが途切れないようにするため。
+ドラッグ中は指の位置のマスへ `GridModel.move` でその場で入れ替え、離したときに `saveOrder` で保存する。
+左右の余白(幅の5%)の8割より外で止めると、0.6秒ごとに `Task` でページを送る(マウスを止めるとイベントが来ないため)。
+ドラッグ中は `isDragging` で読み直しの差し替えを止める。検索中は並べ替えない。
+タップは `.onTapGesture`、ドラッグは `minimumDistance: 6` の `DragGesture` で、動かさなければ起動になる。
+
+## 設定ファイル(JSON)
+
+設定画面の「書き出す…/読み込む…」で、`columns`・`rows`・`order` を JSON にする(`SettingsFile`)。
+`columns`・`rows` は既定値のままでも今の値を書く。`order` はホームの下のパスを `~/` に縮めて書き、読むときに戻す。
+並び順をパスで持つため、ユーザー名の違う Mac で `~/Applications` のアプリが最後に回るのを防ぐため。
+読み込みは各キーが省略可で、数は範囲へ丸める。`@AppStorage` が `UserDefaults` の変更を拾うので画面はそのまま更新され、
+並び順は次にグリッドを開いたときの読み直しで反映される。
+
 ## 列数・行数の設定
 
 `UserDefaults`(ドメイン `local.app-grid`)の `columns`・`rows` に持つ。既定は横12・縦7で、`GridSettings.register()` が
@@ -89,6 +111,7 @@ Dock のアイコンの右クリックメニュー(`applicationDockMenu`)・グ�
 本体を写すには、スクラッチパッドに複製したデバッグ版で、表示から少し待って
 `contentView.cacheDisplay(in:to:)` で PNG に書き出してから終了させる。
 ぼかし(`NSVisualEffectView`)は写らないが、グリッド・検索・選択の枠は確認できる。
+ページを送った直後はアニメーション中の位置で写ることがあるので、`Transaction` の `disablesAnimations` で送ってから写す。
 デバッグ版は `.app` に入れて動かす(素のバイナリだと `CFBundleLocalizations` が効かず英語名になる)。
 識別子を `local.app-grid-dbg` などに変えておくと、インストール済みの AppGrid と混ざらない。
 設定画面のように普通のウィンドウは、`contentView` だけだと背景が写らず白い文字が見えないので、
