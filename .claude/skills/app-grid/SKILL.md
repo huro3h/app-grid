@@ -6,7 +6,7 @@ description: Launchpad の代わりにアプリを全画面のグリッドで並
 # `app-grid` — Launchpad の代わり
 
 実体: `~/projects/app-grid/`。macOS Tahoe で Launchpad がなくなったため、その代わりとして作った。
-Xcode を使わず `swiftc` だけで `.app` を組み立てる。
+Xcode のプロジェクトを使わず、`setup.sh` が `swiftc` で `.app` を組み立てる(ツールチェーンは Xcode のものを使う。「ビルドと署名」を参照)。
 
 ## 構成
 
@@ -100,9 +100,14 @@ Dock のアイコンの右クリックメニュー(`applicationDockMenu`)・グ�
 
 ## ビルドと署名
 
-`swiftc -O -target arm64-apple-macos14.0` で `Contents/MacOS/AppGrid` を作り、`Info.plist` と `.icns` を置いてから、
+`xcrun swiftc -O -target arm64-apple-macos14.0` で `Contents/MacOS/AppGrid` を作り、`Info.plist` と `.icns` を置いてから、
 `.app` ごと自己署名証明書 `Local Code Signing`・識別子 `local.app-grid` で署名する
 (証明書がなければアドホック署名)。今は許可(TCC)を使う機能がないが、足したときにビルドのたびに許可が外れないようにするため。
+ビルドは `/Applications/Xcode.app` があればそのツールチェーンで行う(`DEVELOPER_DIR` が設定済みならそれに従う)。
+SDK 27 では SwiftUI の `@State` などがマクロになっていて、その実装の `libSwiftUIMacros.dylib` は Xcode の
+`Platforms/MacOSX.platform` にしか入っておらず、Command Line Tools だけでは
+「plugin for module 'SwiftUIMacros' not found」でビルドできないため。
+`xcode-select` は Command Line Tools を向けたままにしておくので、`setup.sh` の中で切り替えている。
 `--apply` は `ditto` で `~/Applications` へ入れ替えたあと `lsregister -f` で LaunchServices に登録し直す。
 
 ## 表示の確認方法

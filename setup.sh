@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-VERSION="1.1.0"
+VERSION="1.1.1"
 LABEL="local.app-grid"
 BUILT="$ROOT/build/AppGrid.app"
 APP="$HOME/Applications/AppGrid.app"
@@ -38,11 +38,16 @@ if $uninstall; then
   exit 0
 fi
 
+XCODE_DEVELOPER="/Applications/Xcode.app/Contents/Developer"
+
 build() {
-  command -v swiftc >/dev/null || { echo "swiftc が見つかりません。Command Line Tools を入れてください" >&2; exit 1; }
+  if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "$XCODE_DEVELOPER" ]; then
+    export DEVELOPER_DIR="$XCODE_DEVELOPER"
+  fi
+  xcrun --find swiftc >/dev/null 2>&1 || { echo "swiftc が見つかりません。Xcode を入れてください" >&2; exit 1; }
   rm -rf "$BUILT"
   mkdir -p "$BUILT/Contents/MacOS" "$BUILT/Contents/Resources"
-  swiftc -O -target arm64-apple-macos14.0 "$ROOT/app-grid.swift" -o "$BUILT/Contents/MacOS/AppGrid"
+  xcrun swiftc -O -target arm64-apple-macos14.0 "$ROOT/app-grid.swift" -o "$BUILT/Contents/MacOS/AppGrid"
   sed "s|{{VERSION}}|$VERSION|g" "$ROOT/resources/Info.plist" > "$BUILT/Contents/Info.plist"
   plutil -lint "$BUILT/Contents/Info.plist" >/dev/null
 

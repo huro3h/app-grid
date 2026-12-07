@@ -45,7 +45,7 @@ osascript -e 'tell application "BetterTouchTool" to set_user_defaults key "BTTEn
 ## 必要なもの
 
 - macOS 14 以降(Apple Silicon)
-- Command Line Tools(`swiftc`)と `rsvg-convert`(`brew install librsvg`)。Xcode は不要
+- Xcode と `rsvg-convert`(`brew install librsvg`)。macOS 27 の SDK では、Command Line Tools だけではビルドできない
 
 ## インストール
 
